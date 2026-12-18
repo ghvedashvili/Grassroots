@@ -71,7 +71,7 @@ body.admin .abar{display:block}
   <button class="lock" id="lockBtn" aria-label="ადმინისტრატორის შესვლა"><svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
  </div>
 </header>
-<div class="abar"><div class="wrap"><span>რედაქტირების რეჟიმი ჩართულია</span><button id="setBtn">ლაივის ლინკები და განცხადება</button><button class="o" id="outBtn">გასვლა</button></div></div>
+<div class="abar"><div class="wrap"><span>რედაქტირების რეჟიმი ჩართულია</span><button id="impBtn">იმპორტი</button><button id="setBtn">ლაივის ლინკები და განცხადება</button><button class="o" id="outBtn">გასვლა</button></div></div>
 
 <style>
 .sky{position:relative;overflow:hidden;isolation:isolate;background:radial-gradient(120% 90% at 85% 0%,#1d3bd6 0%,#0a1c7a 35%,transparent 70%),radial-gradient(80% 70% at 0% 100%,#3a1fa8aa 0%,transparent 60%),linear-gradient(180deg,#041050,#020826)}
@@ -258,6 +258,12 @@ td.pts{font-weight:900;font-size:16px}
 .champ b{font-size:30px;line-height:1}
 .r2k{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 @media(max-width:760px){.brk{grid-template-columns:1fr;gap:8px}.bcol{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:10px}.km::before,.km::after{display:none}.champ b{font-size:22px}.champ .lg.xl{width:56px;height:56px}}
+.iprev{display:grid;gap:6px;font-size:13px}
+.iprev:empty{display:none}
+.iprev div{display:flex;gap:8px;align-items:center;background:var(--bg);border-radius:10px;padding:8px 10px}
+.iprev div b{margin-left:auto;font-size:15px;white-space:nowrap}
+.iprev div small{color:var(--mute)}
+.iprev div.bad{color:var(--loss)}
 footer{padding:40px 0;color:var(--mute);font-size:13px;text-align:center;border-top:1px solid #ffffff12;margin-top:40px}
 </style>
 
@@ -336,6 +342,14 @@ dialog::backdrop{background:#000818cc}
 </form></dialog>
 
 <dialog id="dTeam"><div class="dl" id="tBody"></div></dialog>
+
+<dialog id="dImp"><form class="dl" id="fImp">
+ <h3 class="cond">შედეგების იმპორტი</h3>
+ <label>ჩასვით Claude-ისგან მიღებული კოდი<textarea id="iTxt" spellcheck="false" autocomplete="off" style="min-height:140px;font:13px/1.45 ui-monospace,Menlo,monospace" placeholder='{"matches":{ ... }}'></textarea></label>
+ <div id="iPrev" class="iprev"></div>
+ <p class="err" id="eImp"></p>
+ <div class="btns"><button type="button" class="btn g" data-close>გაუქმება</button><button class="btn" id="svImp" disabled>შენახვა</button></div>
+</form></dialog>
 
 <script>
 {
@@ -573,6 +587,62 @@ $("fEd").onsubmit=async e=>{e.preventDefault();const err=$("eEd");if(!db){err.te
  $("svEd").disabled=false};
 $("rmEd").onclick=async()=>{if(!rmArm){rmArm=true;$("rmEd").textContent="დარწმუნებული ხართ?";return}
  if(!db)return;try{await db.doc((isKO(edId)?"ko/":"matches/")+edId).delete();$("dEd").close()}catch(x){$("eEd").textContent="ვერ წაიშალა"}};
+
+/* import */
+let impOps=[];
+function valPatch(id,p){
+ if(!p||typeof p!=="object"||Array.isArray(p))return"არასწორი ჩანაწერი";
+ const ok=["st","h","a","date","time","field","live","goals","hk","ak","ph","pa"];
+ for(const k of Object.keys(p))if(!ok.includes(k))return`უცნობი ველი „${k}“`;
+ if("st" in p&&!["pre","live","done"].includes(p.st))return"st უნდა იყოს pre, live ან done";
+ for(const k of["h","a","ph","pa"])if(k in p&&p[k]!==null&&!isN(p[k]))return`${k} — არასწორი რიცხვი`;
+ if("date" in p&&p.date&&!/^\d{4}-\d\d-\d\d$/.test(p.date))return"თარიღი უნდა იყოს YYYY-MM-DD";
+ if("time" in p&&p.time&&!/^\d\d:\d\d$/.test(p.time))return"დრო უნდა იყოს HH:MM";
+ if("live" in p&&p.live&&!url(p.live))return"ლინკი უნდა იწყებოდეს https://-ით";
+ if("field" in p&&typeof p.field!=="string")return"მოედანი ტექსტი უნდა იყოს";
+ if(("hk" in p||"ak" in p)&&!isKO(id))return"hk/ak მხოლოდ ბადის მატჩებისთვისაა";
+ for(const k of["hk","ak"])if(k in p&&p[k]!==""&&!TEAMS.includes(p[k]))return`${k} — უცნობი გუნდი`;
+ if("goals" in p){if(!Array.isArray(p.goals))return"goals სია უნდა იყოს";if(pg(p.goals).length!==p.goals.length)return"გოლის ავტორი არასწორად წერია"}
+ return"";
+}
+function parseImp(){
+ const txt=$("iTxt").value.trim(),pv=$("iPrev"),er=$("eImp");impOps=[];$("svImp").disabled=true;er.textContent="";pv.innerHTML="";
+ if(!txt)return;
+ let j;try{j=JSON.parse(txt)}catch(x){er.textContent="კოდი არასრულადაა ჩასმული — დააკოპირეთ მთლიანად";return}
+ const rows=[];let bad=0;
+ for(const[sec,pre]of[["matches",""],["ko",""]]){const o=j[sec];if(o==null)continue;if(typeof o!=="object"){er.textContent=`${sec} — არასწორი`;return}
+  for(const[id,p]of Object.entries(o)){
+   const known=sec==="ko"?isKO(id):IDS.includes(id);
+   let e=known?valPatch(id,p):"უცნობი მატჩი";
+   const base=sec==="ko"?(ko[id]||{}):(res[id]||(SCHED[id]?{date:SCHED[id][0],time:SCHED[id][1]}:{}));
+   const merged={...base,...p};
+   if(!e){const has=isN(merged.h)&&isN(merged.a),st=merged.st||(has?"done":"pre");
+    if(st==="done"&&!has)e="დასრულებულ მატჩს ანგარიში სჭირდება";
+    const g=pg(merged.goals),sm=s=>g.filter(o=>o.s===s).reduce((x,o)=>x+o.n,0);
+    if(!e&&has&&(sm("h")>merged.h||sm("a")>merged.a))e="ავტორების გოლები ანგარიშს აჭარბებს";
+    if(!e&&sec==="ko"&&st==="done"&&has&&merged.h===merged.a&&!(isN(merged.ph)&&isN(merged.pa)&&merged.ph!==merged.pa))e="ფრეს შემთხვევაში პენალტები სჭირდება"}
+   const m=sec==="ko"?null:M(id);
+   const label=known?(sec==="ko"?KOD[id][1]:`${esc(tn(m.hk))} – ${esc(tn(m.ak))}`):esc(id);
+   if(e){bad++;rows.push(`<div class="bad"><span>${label}</span><b>${esc(e)}</b></div>`);continue}
+   const sc=isN(merged.h)&&isN(merged.a)?`${merged.h}:${merged.a}${isN(merged.ph)&&merged.h===merged.a?` (${merged.ph}:${merged.pa})`:""}`:"—";
+   const nG=pg(merged.goals).reduce((x,o)=>x+o.n,0);
+   rows.push(`<div><span>${sec==="ko"?"":`<small>${esc(id[0])}</small> `}${label}${nG?` <small>· ავტორებით ${nG} გოლი</small>`:""}</span><b>${esc(sc)}</b></div>`);
+   impOps.push({path:(sec==="ko"?"ko/":"matches/")+id,data:{...merged,goals:pg(merged.goals),t:Date.now()}});
+  }}
+ if(j.meta&&typeof j.meta==="object"){const p=j.meta,okk=["live","label","live2","label2","live3","label3","note"];let e="";
+  for(const k of Object.keys(p)){if(!okk.includes(k))e=`უცნობი ველი „${k}“`;else if(typeof p[k]!=="string")e=`${k} ტექსტი უნდა იყოს`;else if(k.startsWith("live")&&p[k]&&!url(p[k]))e="ლინკი უნდა იწყებოდეს https://-ით"}
+  if(e){bad++;rows.push(`<div class="bad"><span>ლაივი / განცხადება</span><b>${esc(e)}</b></div>`)}
+  else{rows.push(`<div><span>ლაივის ლინკები / განცხადება</span><b>✓</b></div>`);impOps.push({path:"meta/site",data:{...meta,...p,t:Date.now()}})}}
+ if(!rows.length){er.textContent="კოდში მატჩები ვერ მოიძებნა";return}
+ pv.innerHTML=rows.join("");
+ if(bad){er.textContent=`${bad} ჩანაწერი შეცდომითაა — გაასწორეთ ან Claude-ს ხელახლა სთხოვეთ`;return}
+ $("svImp").disabled=false;$("svImp").textContent=`შენახვა (${impOps.length})`;
+}
+$("impBtn").onclick=()=>{$("iTxt").value="";$("iPrev").innerHTML="";$("eImp").textContent="";$("svImp").disabled=true;$("svImp").textContent="შენახვა";$("dImp").showModal()};
+$("iTxt").addEventListener("input",parseImp);
+$("fImp").onsubmit=async e=>{e.preventDefault();if(!impOps.length||!db)return;const er=$("eImp");$("svImp").disabled=true;
+ let n=0;try{for(const o of impOps){await db.doc(o.path).set(o.data);n++}$("dImp").close()}
+ catch(x){er.textContent=`შენახულია ${n} / ${impOps.length}. შეცდომა: ჩაწერის უფლება არ არის — ხელახლა შედით კოდით`;$("svImp").disabled=false}};
 
 /* settings */
 const SK=[["sL1","live"],["sN1","label"],["sL2","live2"],["sN2","label2"],["sL3","live3"],["sN3","label3"]];
